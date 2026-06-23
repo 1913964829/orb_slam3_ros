@@ -1,25 +1,21 @@
 /**
-* 
+*
 * Common functions and variables across all modes (mono/stereo, with or w/o imu)
 *
 */
 
 #include "common.h"
 
-// Variables for ORB-SLAM3
+#include <cmath>
+
 ORB_SLAM3::System* pSLAM;
 ORB_SLAM3::System::eSensor sensor_type = ORB_SLAM3::System::NOT_SET;
 
-// Variables for ROS
 std::string world_frame_id, cam_frame_id, imu_frame_id;
 ros::Publisher pose_pub, odom_pub, kf_markers_pub;
 ros::Publisher tracked_mappoints_pub, all_mappoints_pub;
 ros::Publisher tracked_keypoints_pub;
 image_transport::Publisher tracking_img_pub;
-
-//////////////////////////////////////////////////
-// Main functions
-//////////////////////////////////////////////////
 
 bool save_map_srv(orb_slam3_ros::SaveMap::Request &req, orb_slam3_ros::SaveMap::Response &res)
 {
@@ -46,7 +42,7 @@ bool save_traj_srv(orb_slam3_ros::SaveMap::Request &req, orb_slam3_ros::SaveMap:
         std::cerr << e.what() << std::endl;
         res.success = false;
     } catch (...) {
-        std::cerr << "Unknows exeption" << std::endl;
+        std::cerr << "Unknown exception" << std::endl;
         res.success = false;
     }
 
@@ -58,57 +54,62 @@ bool save_traj_srv(orb_slam3_ros::SaveMap::Request &req, orb_slam3_ros::SaveMap:
 
 void setup_services(ros::NodeHandle &node_handler, std::string node_name)
 {
-    static ros::ServiceServer save_map_service = node_handler.advertiseService(node_name + "/save_map", save_map_srv);
-    static ros::ServiceServer save_traj_service = node_handler.advertiseService(node_name + "/save_traj", save_traj_srv);
+    static ros::ServiceServer save_map_service =
+        node_handler.advertiseService(node_name + "/save_map", save_map_srv);
+    static ros::ServiceServer save_traj_service =
+        node_handler.advertiseService(node_name + "/save_traj", save_traj_srv);
 }
 
-void setup_publishers(ros::NodeHandle &node_handler, image_transport::ImageTransport &image_transport, std::string node_name)
+void setup_publishers(
+    ros::NodeHandle &node_handler,
+    image_transport::ImageTransport &image_transport,
+    std::string node_name)
 {
-    pose_pub = node_handler.advertise<geometry_msgs::PoseStamped>(node_name + "/camera_pose", 1);
+    pose_pub = node_handler.advertise<geometry_msgs::PoseStamped>(
+        node_name + "/camera_pose", 1);
+    tracked_mappoints_pub = node_handler.advertise<sensor_msgs::PointCloud2>(
+        node_name + "/tracked_points", 1);
+    tracked_keypoints_pub = node_handler.advertise<sensor_msgs::PointCloud2>(
+        node_name + "/tracked_key_points", 1);
+    all_mappoints_pub = node_handler.advertise<sensor_msgs::PointCloud2>(
+        node_name + "/all_points", 1);
+    tracking_img_pub = image_transport.advertise(
+        node_name + "/tracking_image", 1);
+    kf_markers_pub = node_handler.advertise<visualization_msgs::Marker>(
+        node_name + "/kf_markers", 10);
 
-    tracked_mappoints_pub = node_handler.advertise<sensor_msgs::PointCloud2>(node_name + "/tracked_points", 1);
-
-    tracked_keypoints_pub = node_handler.advertise<sensor_msgs::PointCloud2>(node_name + "/tracked_key_points", 1);
-
-    all_mappoints_pub = node_handler.advertise<sensor_msgs::PointCloud2>(node_name + "/all_points", 1);
-
-    tracking_img_pub = image_transport.advertise(node_name + "/tracking_image", 1);
-
-    kf_markers_pub = node_handler.advertise<visualization_msgs::Marker>(node_name + "/kf_markers", 1000);
-
-    if (sensor_type == ORB_SLAM3::System::IMU_MONOCULAR || sensor_type == ORB_SLAM3::System::IMU_STEREO || sensor_type == ORB_SLAM3::System::IMU_RGBD)
+    if (sensor_type == ORB_SLAM3::System::IMU_MONOCULAR ||
+        sensor_type == ORB_SLAM3::System::IMU_STEREO ||
+        sensor_type == ORB_SLAM3::System::IMU_RGBD)
     {
-        odom_pub = node_handler.advertise<nav_msgs::Odometry>(node_name + "/body_odom", 1);
+        odom_pub = node_handler.advertise<nav_msgs::Odometry>(
+            node_name + "/body_odom", 1);
     }
 }
 
 void publish_topics(ros::Time msg_time, Eigen::Vector3f Wbb)
 {
     Sophus::SE3f Twc = pSLAM->GetCamTwc();
-
-    if (Twc.translation().array().isNaN()[0] || Twc.rotationMatrix().array().isNaN()(0,0)) // avoid publishing NaN
+    if (!Twc.matrix().allFinite())
         return;
-    
-    // Common topics
+
     publish_camera_pose(Twc, msg_time);
     publish_tf_transform(Twc, world_frame_id, cam_frame_id, msg_time);
-
     publish_tracking_img(pSLAM->GetCurrentFrame(), msg_time);
-
-    publish_keypoints(pSLAM->GetTrackedMapPoints(), pSLAM->GetTrackedKeyPoints(), msg_time);
-
+    publish_keypoints(
+        pSLAM->GetTrackedMapPoints(),
+        pSLAM->GetTrackedKeyPoints(),
+        msg_time);
     publish_tracked_points(pSLAM->GetTrackedMapPoints(), msg_time);
     publish_all_points(pSLAM->GetAllMapPoints(), msg_time);
     publish_kf_markers(pSLAM->GetAllKeyframePoses(), msg_time);
 
-    // IMU-specific topics
-    if (sensor_type == ORB_SLAM3::System::IMU_MONOCULAR || sensor_type == ORB_SLAM3::System::IMU_STEREO || sensor_type == ORB_SLAM3::System::IMU_RGBD)
+    if (sensor_type == ORB_SLAM3::System::IMU_MONOCULAR ||
+        sensor_type == ORB_SLAM3::System::IMU_STEREO ||
+        sensor_type == ORB_SLAM3::System::IMU_RGBD)
     {
-        // Body pose and translational velocity can be obtained from ORB-SLAM3
         Sophus::SE3f Twb = pSLAM->GetImuTwb();
         Eigen::Vector3f Vwb = pSLAM->GetImuVwb();
-
-        // IMU provides body angular velocity in body frame (Wbb) which is transformed to world frame (Wwb)
         Sophus::Matrix3f Rwb = Twb.rotationMatrix();
         Eigen::Vector3f Wwb = Rwb * Wbb;
 
@@ -117,7 +118,11 @@ void publish_topics(ros::Time msg_time, Eigen::Vector3f Wbb)
     }
 }
 
-void publish_body_odom(Sophus::SE3f Twb_SE3f, Eigen::Vector3f Vwb_E3f, Eigen::Vector3f ang_vel_body, ros::Time msg_time)
+void publish_body_odom(
+    Sophus::SE3f Twb_SE3f,
+    Eigen::Vector3f Vwb_E3f,
+    Eigen::Vector3f ang_vel_body,
+    ros::Time msg_time)
 {
     nav_msgs::Odometry odom_msg;
     odom_msg.child_frame_id = imu_frame_id;
@@ -144,139 +149,128 @@ void publish_body_odom(Sophus::SE3f Twb_SE3f, Eigen::Vector3f Vwb_E3f, Eigen::Ve
     odom_pub.publish(odom_msg);
 }
 
-void publish_camera_pose(Sophus::SE3f Tcw_SE3f, ros::Time msg_time)
+void publish_camera_pose(Sophus::SE3f Twc_SE3f, ros::Time msg_time)
 {
     geometry_msgs::PoseStamped pose_msg;
     pose_msg.header.frame_id = world_frame_id;
     pose_msg.header.stamp = msg_time;
 
-    pose_msg.pose.position.x = Tcw_SE3f.translation().x();
-    pose_msg.pose.position.y = Tcw_SE3f.translation().y();
-    pose_msg.pose.position.z = Tcw_SE3f.translation().z();
+    pose_msg.pose.position.x = Twc_SE3f.translation().x();
+    pose_msg.pose.position.y = Twc_SE3f.translation().y();
+    pose_msg.pose.position.z = Twc_SE3f.translation().z();
 
-    pose_msg.pose.orientation.w = Tcw_SE3f.unit_quaternion().coeffs().w();
-    pose_msg.pose.orientation.x = Tcw_SE3f.unit_quaternion().coeffs().x();
-    pose_msg.pose.orientation.y = Tcw_SE3f.unit_quaternion().coeffs().y();
-    pose_msg.pose.orientation.z = Tcw_SE3f.unit_quaternion().coeffs().z();
+    pose_msg.pose.orientation.w = Twc_SE3f.unit_quaternion().coeffs().w();
+    pose_msg.pose.orientation.x = Twc_SE3f.unit_quaternion().coeffs().x();
+    pose_msg.pose.orientation.y = Twc_SE3f.unit_quaternion().coeffs().y();
+    pose_msg.pose.orientation.z = Twc_SE3f.unit_quaternion().coeffs().z();
 
     pose_pub.publish(pose_msg);
 }
 
-void publish_tf_transform(Sophus::SE3f T_SE3f, string frame_id, string child_frame_id, ros::Time msg_time)
+void publish_tf_transform(
+    Sophus::SE3f T_SE3f,
+    string frame_id,
+    string child_frame_id,
+    ros::Time msg_time)
 {
     tf::Transform tf_transform = SE3f_to_tfTransform(T_SE3f);
-
     static tf::TransformBroadcaster tf_broadcaster;
-
-    tf_broadcaster.sendTransform(tf::StampedTransform(tf_transform, msg_time, frame_id, child_frame_id));
+    tf_broadcaster.sendTransform(
+        tf::StampedTransform(tf_transform, msg_time, frame_id, child_frame_id));
 }
 
 void publish_tracking_img(cv::Mat image, ros::Time msg_time)
 {
     std_msgs::Header header;
-
     header.stamp = msg_time;
+    header.frame_id = cam_frame_id;
 
-    header.frame_id = world_frame_id;
-
-    const sensor_msgs::ImagePtr rendered_image_msg = cv_bridge::CvImage(header, "bgr8", image).toImageMsg();
-
+    const sensor_msgs::ImagePtr rendered_image_msg =
+        cv_bridge::CvImage(header, "bgr8", image).toImageMsg();
     tracking_img_pub.publish(rendered_image_msg);
 }
 
-void publish_keypoints(std::vector<ORB_SLAM3::MapPoint*> tracked_map_points, std::vector<cv::KeyPoint> tracked_keypoints, ros::Time msg_time)
-{   
-    std::vector<cv::KeyPoint> finalKeypoints;
+void publish_keypoints(
+    std::vector<ORB_SLAM3::MapPoint*> tracked_map_points,
+    std::vector<cv::KeyPoint> tracked_keypoints,
+    ros::Time msg_time)
+{
+    std::vector<cv::KeyPoint> final_keypoints;
+    const size_t count = std::min(
+        tracked_map_points.size(), tracked_keypoints.size());
+    final_keypoints.reserve(count);
 
-    int numKFs = tracked_keypoints.size();
-
-    if (tracked_keypoints.empty())
-        return;
-
-    for (size_t i = 0; i < tracked_map_points.size(); i++) {
-        if (tracked_map_points[i]) {  // if the MapPoint pointer is not nullptr
-            finalKeypoints.push_back(tracked_keypoints[i]);
-        }
+    for (size_t i = 0; i < count; i++)
+    {
+        if (tracked_map_points[i] && !tracked_map_points[i]->isBad())
+            final_keypoints.push_back(tracked_keypoints[i]);
     }
 
-
-    // Create a blank image. Adjust dimensions as per your requirement.
-    //int width = 640;  // Assuming a standard 640x480 size. Change as needed.
-    //int height = 480;
-    //cv::Mat blankImg = cv::Mat::zeros(height, width, CV_8UC3);  // Black image
-
-    // Draw keypoints on the blank image.
-    //cv::drawKeypoints(blankImg, finalKeypoints, blankImg, cv::Scalar(0, 255, 0), cv::DrawMatchesFlags::DEFAULT);
-
-    // Display the image (optional)
-    //cv::imshow("Keypoints", blankImg);
-    //cv::waitKey(1);  
-
-    sensor_msgs::PointCloud2 cloud = keypoints_to_pointcloud(finalKeypoints, msg_time);
-
+    sensor_msgs::PointCloud2 cloud =
+        keypoints_to_pointcloud(final_keypoints, msg_time);
     tracked_keypoints_pub.publish(cloud);
 }
 
-
-void publish_tracked_points(std::vector<ORB_SLAM3::MapPoint*> tracked_points, ros::Time msg_time)
+void publish_tracked_points(
+    std::vector<ORB_SLAM3::MapPoint*> tracked_points,
+    ros::Time msg_time)
 {
-    sensor_msgs::PointCloud2 cloud = mappoint_to_pointcloud(tracked_points, msg_time);
-    
-    tracked_mappoints_pub.publish(cloud);
+    tracked_mappoints_pub.publish(
+        mappoint_to_pointcloud(tracked_points, msg_time));
 }
 
-void publish_all_points(std::vector<ORB_SLAM3::MapPoint*> map_points, ros::Time msg_time)
+void publish_all_points(
+    std::vector<ORB_SLAM3::MapPoint*> map_points,
+    ros::Time msg_time)
 {
-    sensor_msgs::PointCloud2 cloud = mappoint_to_pointcloud(map_points, msg_time);
-    
-    all_mappoints_pub.publish(cloud);
+    all_mappoints_pub.publish(
+        mappoint_to_pointcloud(map_points, msg_time));
 }
 
-// More details: http://docs.ros.org/en/api/visualization_msgs/html/msg/Marker.html
-void publish_kf_markers(std::vector<Sophus::SE3f> vKFposes, ros::Time msg_time)
+void publish_kf_markers(
+    std::vector<Sophus::SE3f> keyframe_poses,
+    ros::Time msg_time)
 {
-    int numKFs = vKFposes.size();
-    if (numKFs == 0)
+    if (keyframe_poses.empty())
         return;
-    
-    visualization_msgs::Marker kf_markers;
-    kf_markers.header.frame_id = world_frame_id;
-    kf_markers.ns = "kf_markers";
-    kf_markers.type = visualization_msgs::Marker::SPHERE_LIST;
-    kf_markers.action = visualization_msgs::Marker::ADD;
-    kf_markers.pose.orientation.w = 1.0;
-    kf_markers.lifetime = ros::Duration();
 
-    kf_markers.id = 0;
-    kf_markers.scale.x = 0.05;
-    kf_markers.scale.y = 0.05;
-    kf_markers.scale.z = 0.05;
-    kf_markers.color.g = 1.0;
-    kf_markers.color.a = 1.0;
+    visualization_msgs::Marker markers;
+    markers.header.frame_id = world_frame_id;
+    markers.header.stamp = msg_time;
+    markers.ns = "kf_markers";
+    markers.id = 0;
+    markers.type = visualization_msgs::Marker::SPHERE_LIST;
+    markers.action = visualization_msgs::Marker::ADD;
+    markers.pose.orientation.w = 1.0;
+    markers.lifetime = ros::Duration();
+    markers.scale.x = 0.05;
+    markers.scale.y = 0.05;
+    markers.scale.z = 0.05;
+    markers.color.g = 1.0;
+    markers.color.a = 1.0;
+    markers.points.reserve(keyframe_poses.size());
 
-    for (int i = 0; i <= numKFs; i++)
+    for (const Sophus::SE3f& pose : keyframe_poses)
     {
-        geometry_msgs::Point kf_marker;
-        kf_marker.x = vKFposes[i].translation().x();
-        kf_marker.y = vKFposes[i].translation().y();
-        kf_marker.z = vKFposes[i].translation().z();
-        kf_markers.points.push_back(kf_marker);
+        geometry_msgs::Point marker;
+        marker.x = pose.translation().x();
+        marker.y = pose.translation().y();
+        marker.z = pose.translation().z();
+        markers.points.push_back(marker);
     }
-    
-    kf_markers_pub.publish(kf_markers);
+
+    kf_markers_pub.publish(markers);
 }
 
-//////////////////////////////////////////////////
-// Miscellaneous functions
-//////////////////////////////////////////////////
-
-sensor_msgs::PointCloud2 keypoints_to_pointcloud(std::vector<cv::KeyPoint>& keypoints, ros::Time msg_time) {
-    const int num_channels = 3; // x y z
-
+sensor_msgs::PointCloud2 keypoints_to_pointcloud(
+    std::vector<cv::KeyPoint>& keypoints,
+    ros::Time msg_time)
+{
+    const int num_channels = 3;
     sensor_msgs::PointCloud2 cloud;
-
     cloud.header.stamp = msg_time;
-    cloud.header.frame_id = world_frame_id; 
+    // These are image pixel coordinates, not metric world points.
+    cloud.header.frame_id = cam_frame_id;
     cloud.height = 1;
     cloud.width = keypoints.size();
     cloud.is_bigendian = false;
@@ -285,56 +279,7 @@ sensor_msgs::PointCloud2 keypoints_to_pointcloud(std::vector<cv::KeyPoint>& keyp
     cloud.row_step = cloud.point_step * cloud.width;
     cloud.fields.resize(num_channels);
 
-
-    std::string channel_id[] = { "x", "y", "z" };
-
-    for (int i = 0; i < num_channels; i++) {
-        cloud.fields[i].name = channel_id[i];
-        cloud.fields[i].offset = i * sizeof(float);
-        cloud.fields[i].count = 1;
-        cloud.fields[i].datatype = sensor_msgs::PointField::FLOAT32;
-    }
-
-    cloud.data.resize(cloud.row_step * cloud.height);
-
-    unsigned char *cloud_data_ptr = &(cloud.data[0]);
-
-    for (unsigned int i = 0; i < cloud.width; i++) {
-        float data_array[num_channels] = {
-            keypoints[i].pt.x,
-            keypoints[i].pt.y,
-            0.0f // Z value is 0 for 2D keypoints
-        };
-
-        memcpy(cloud_data_ptr + (i * cloud.point_step), data_array, num_channels * sizeof(float));
-    }
-    return cloud;
-
-}
-
-sensor_msgs::PointCloud2 mappoint_to_pointcloud(std::vector<ORB_SLAM3::MapPoint*> map_points, ros::Time msg_time)
-{
-    const int num_channels = 3; // x y z
-
-    if (map_points.size() == 0)
-    {
-        std::cout << "Map point vector is empty!" << std::endl;
-    }
-
-    sensor_msgs::PointCloud2 cloud;
-
-    cloud.header.stamp = msg_time;
-    cloud.header.frame_id = world_frame_id;
-    cloud.height = 1;
-    cloud.width = map_points.size();
-    cloud.is_bigendian = false;
-    cloud.is_dense = true;
-    cloud.point_step = num_channels * sizeof(float);
-    cloud.row_step = cloud.point_step * cloud.width;
-    cloud.fields.resize(num_channels);
-
-    std::string channel_id[] = { "x", "y", "z"};
-
+    const std::string channel_id[] = {"x", "y", "z"};
     for (int i = 0; i < num_channels; i++)
     {
         cloud.fields[i].name = channel_id[i];
@@ -344,37 +289,84 @@ sensor_msgs::PointCloud2 mappoint_to_pointcloud(std::vector<ORB_SLAM3::MapPoint*
     }
 
     cloud.data.resize(cloud.row_step * cloud.height);
-
-    unsigned char *cloud_data_ptr = &(cloud.data[0]);
-
-
+    unsigned char *cloud_data_ptr = cloud.data.data();
     for (unsigned int i = 0; i < cloud.width; i++)
     {
-        if (map_points[i])
-        {
-            Eigen::Vector3d P3Dw = map_points[i]->GetWorldPos().cast<double>();
-
-            tf::Vector3 point_translation(P3Dw.x(), P3Dw.y(), P3Dw.z());
-
-            float data_array[num_channels] = {
-                point_translation.x(),
-                point_translation.y(),
-                point_translation.z()
-            };
-
-            memcpy(cloud_data_ptr+(i*cloud.point_step), data_array, num_channels*sizeof(float));
-        }
+        const float data_array[num_channels] = {
+            keypoints[i].pt.x,
+            keypoints[i].pt.y,
+            0.0f
+        };
+        memcpy(
+            cloud_data_ptr + (i * cloud.point_step),
+            data_array,
+            num_channels * sizeof(float));
     }
+
+    return cloud;
+}
+
+sensor_msgs::PointCloud2 mappoint_to_pointcloud(
+    std::vector<ORB_SLAM3::MapPoint*> map_points,
+    ros::Time msg_time)
+{
+    const int num_channels = 3;
+    std::vector<Eigen::Vector3f> valid_points;
+    valid_points.reserve(map_points.size());
+
+    for (ORB_SLAM3::MapPoint* map_point : map_points)
+    {
+        if (!map_point || map_point->isBad())
+            continue;
+
+        const Eigen::Vector3f position = map_point->GetWorldPos();
+        if (position.allFinite())
+            valid_points.push_back(position);
+    }
+
+    sensor_msgs::PointCloud2 cloud;
+    cloud.header.stamp = msg_time;
+    cloud.header.frame_id = world_frame_id;
+    cloud.height = 1;
+    cloud.width = valid_points.size();
+    cloud.is_bigendian = false;
+    cloud.is_dense = true;
+    cloud.point_step = num_channels * sizeof(float);
+    cloud.row_step = cloud.point_step * cloud.width;
+    cloud.fields.resize(num_channels);
+
+    const std::string channel_id[] = {"x", "y", "z"};
+    for (int i = 0; i < num_channels; i++)
+    {
+        cloud.fields[i].name = channel_id[i];
+        cloud.fields[i].offset = i * sizeof(float);
+        cloud.fields[i].count = 1;
+        cloud.fields[i].datatype = sensor_msgs::PointField::FLOAT32;
+    }
+
+    cloud.data.resize(cloud.row_step * cloud.height);
+    unsigned char *cloud_data_ptr = cloud.data.data();
+    for (unsigned int i = 0; i < cloud.width; i++)
+    {
+        const float data_array[num_channels] = {
+            valid_points[i].x(),
+            valid_points[i].y(),
+            valid_points[i].z()
+        };
+        memcpy(
+            cloud_data_ptr + (i * cloud.point_step),
+            data_array,
+            num_channels * sizeof(float));
+    }
+
     return cloud;
 }
 
 cv::Mat SE3f_to_cvMat(Sophus::SE3f T_SE3f)
 {
     cv::Mat T_cvmat;
-
     Eigen::Matrix4f T_Eig3f = T_SE3f.matrix();
     cv::eigen2cv(T_Eig3f, T_cvmat);
-    
     return T_cvmat;
 }
 
@@ -386,14 +378,8 @@ tf::Transform SE3f_to_tfTransform(Sophus::SE3f T_SE3f)
     tf::Matrix3x3 R_tf(
         R_mat(0, 0), R_mat(0, 1), R_mat(0, 2),
         R_mat(1, 0), R_mat(1, 1), R_mat(1, 2),
-        R_mat(2, 0), R_mat(2, 1), R_mat(2, 2)
-    );
-
-    tf::Vector3 t_tf(
-        t_vec(0),
-        t_vec(1),
-        t_vec(2)
-    );
+        R_mat(2, 0), R_mat(2, 1), R_mat(2, 2));
+    tf::Vector3 t_tf(t_vec(0), t_vec(1), t_vec(2));
 
     return tf::Transform(R_tf, t_tf);
 }

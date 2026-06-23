@@ -1,5 +1,5 @@
 /**
-* 
+*
 * Adapted from ORB-SLAM3: Examples/ROS/src/ros_rgbd.cc
 *
 */
@@ -36,7 +36,7 @@ int main(int argc, char **argv)
 
     if (voc_file == "file_not_set" || settings_file == "file_not_set")
     {
-        ROS_ERROR("Please provide voc_file and settings_file in the launch file");       
+        ROS_ERROR("Please provide voc_file and settings_file in the launch file");
         ros::shutdown();
         return 1;
     }
@@ -47,16 +47,20 @@ int main(int argc, char **argv)
     bool enable_pangolin;
     node_handler.param<bool>(node_name + "/enable_pangolin", enable_pangolin, true);
 
-    // Create SLAM system. It initializes all system threads and gets ready to process frames.
     sensor_type = ORB_SLAM3::System::RGBD;
     pSLAM = new ORB_SLAM3::System(voc_file, settings_file, sensor_type, enable_pangolin);
 
     ImageGrabber igb;
 
-    message_filters::Subscriber<sensor_msgs::Image> sub_rgb_img(node_handler, "/camera/rgb/image_raw", 100);
-    message_filters::Subscriber<sensor_msgs::Image> sub_depth_img(node_handler, "/camera/depth_registered/image_raw", 100);
-    typedef message_filters::sync_policies::ApproximateTime<sensor_msgs::Image, sensor_msgs::Image> sync_pol;
-    message_filters::Synchronizer<sync_pol> sync(sync_pol(10), sub_rgb_img, sub_depth_img);
+    // Drop old frames when tracking is slower than the camera. Large queues
+    // make the published pose and map lag several seconds behind real time.
+    message_filters::Subscriber<sensor_msgs::Image> sub_rgb_img(
+        node_handler, "/camera/rgb/image_raw", 1);
+    message_filters::Subscriber<sensor_msgs::Image> sub_depth_img(
+        node_handler, "/camera/depth_registered/image_raw", 1);
+    typedef message_filters::sync_policies::ApproximateTime<
+        sensor_msgs::Image, sensor_msgs::Image> sync_pol;
+    message_filters::Synchronizer<sync_pol> sync(sync_pol(5), sub_rgb_img, sub_depth_img);
     sync.registerCallback(boost::bind(&ImageGrabber::GrabRGBD, &igb, _1, _2));
 
     setup_publishers(node_handler, image_transport, node_name);
@@ -64,20 +68,16 @@ int main(int argc, char **argv)
 
     ros::spin();
 
-    // Stop all threads
     pSLAM->Shutdown();
     ros::shutdown();
 
     return 0;
 }
 
-//////////////////////////////////////////////////
-// Functions
-//////////////////////////////////////////////////
-
-void ImageGrabber::GrabRGBD(const sensor_msgs::ImageConstPtr& msgRGB,const sensor_msgs::ImageConstPtr& msgD)
+void ImageGrabber::GrabRGBD(
+    const sensor_msgs::ImageConstPtr& msgRGB,
+    const sensor_msgs::ImageConstPtr& msgD)
 {
-    // Copy the ros image message to cv::Mat.
     cv_bridge::CvImageConstPtr cv_ptrRGB;
     try
     {
@@ -99,11 +99,11 @@ void ImageGrabber::GrabRGBD(const sensor_msgs::ImageConstPtr& msgRGB,const senso
         ROS_ERROR("cv_bridge exception: %s", e.what());
         return;
     }
-    
-    // ORB-SLAM3 runs in TrackRGBD()
-    Sophus::SE3f Tcw = pSLAM->TrackRGBD(cv_ptrRGB->image, cv_ptrD->image, cv_ptrRGB->header.stamp.toSec());
 
-    ros::Time msg_time = cv_ptrRGB->header.stamp;
+    pSLAM->TrackRGBD(
+        cv_ptrRGB->image,
+        cv_ptrD->image,
+        cv_ptrRGB->header.stamp.toSec());
 
-    publish_topics(msg_time);
+    publish_topics(cv_ptrRGB->header.stamp);
 }

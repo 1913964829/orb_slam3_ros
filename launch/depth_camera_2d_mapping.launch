@@ -1,0 +1,134 @@
+<launch>
+    <!-- Build a 2D occupancy grid from an RGB-D camera, without using a lidar. -->
+    <arg name="use_sim_time" default="false" />
+
+    <!-- Wheeltec base control. This starts the chassis serial node only, not lidar or navigation. -->
+    <arg name="start_turn_on" default="true" />
+    <arg name="turn_on_odom_frame" default="odom_combined" />
+    <arg name="use_FDI_IMU_GNSS" default="false" />
+
+    <!-- Depth camera topics. Override these for Astra/Orbbec or another camera driver. -->
+    <arg name="start_camera" default="true" />
+    <arg name="camera_name" default="camera" />
+    <arg name="camera_device_id" default="#1" />
+    <arg name="camera_publish_tf" default="true" />
+    <arg name="depth_registration" default="true" />
+    <arg name="camera_rgb_ns" default="rgb" />
+    <arg name="camera_depth_ns" default="depth" />
+
+    <arg name="rgb_topic" default="/camera/rgb/image_raw" />
+    <arg name="depth_topic" default="/camera/depth_registered/image_raw" />
+    <arg name="camera_info_topic" default="/camera/rgb/camera_info" />
+
+    <!-- Mapping frames. ORB-SLAM3 publishes odom_frame -> base_frame. -->
+    <arg name="map_frame" default="map" />
+    <arg name="odom_frame" default="odom" />
+    <arg name="base_frame" default="camera_link" />
+    <arg name="scan_frame" default="camera_rgb_frame" />
+
+    <!-- ORB-SLAM3 configuration. -->
+    <arg name="start_orb_slam" default="true" />
+    <arg name="enable_pangolin" default="false" />
+    <arg name="voc_file" default="$(find orb_slam3_ros)/orb_slam3/Vocabulary/ORBvoc.txt.bin" />
+    <arg name="settings_file" default="$(find orb_slam3_ros)/config/AstraS_RGBD.yaml" />
+
+    <!-- Depth image to virtual laser scan. -->
+    <arg name="start_depth_scan" default="true" />
+    <arg name="scan_topic" default="/depth_scan" />
+    <arg name="scan_height" default="10" />
+    <arg name="scan_time" default="0.033" />
+    <arg name="range_min" default="0.30" />
+    <arg name="range_max" default="4.00" />
+
+    <!-- 2D grid mapping. -->
+    <arg name="start_gmapping" default="true" />
+    <arg name="map_update_interval" default="1.0" />
+    <arg name="linear_update" default="0.10" />
+    <arg name="angular_update" default="0.10" />
+    <arg name="map_resolution" default="0.05" />
+
+    <param name="use_sim_time" value="$(arg use_sim_time)" />
+
+    <include if="$(arg start_turn_on)" file="$(find turn_on_wheeltec_robot)/launch/include/base_serial.launch">
+        <arg name="odom_frame_id" value="$(arg turn_on_odom_frame)" />
+        <arg name="use_FDI_IMU_GNSS" value="$(arg use_FDI_IMU_GNSS)" />
+    </include>
+
+    <group if="$(arg start_camera)" ns="$(arg camera_name)">
+        <node name="driver" pkg="astra_camera" type="astra_camera_node" output="screen">
+            <param name="device_id" type="str" value="$(arg camera_device_id)" />
+            <param name="bootorder" type="int" value="0" />
+            <param name="devnums" type="int" value="1" />
+            <param name="rgb_camera_info_url" value="" />
+            <param name="depth_camera_info_url" value="" />
+            <param name="rgb_frame_id" value="$(arg camera_name)_rgb_optical_frame" />
+            <param name="depth_frame_id" value="$(arg camera_name)_depth_optical_frame" />
+            <param name="depth_registration" value="$(arg depth_registration)" />
+            <param name="color_depth_synchronization" value="false" />
+            <param name="auto_exposure" value="true" />
+            <param name="auto_white_balance" value="true" />
+
+            <remap from="rgb/image" to="$(arg camera_rgb_ns)/image_raw" />
+            <remap from="depth/image" to="depth_registered/image_raw" />
+        </node>
+    </group>
+
+    <include if="$(arg camera_publish_tf)" file="$(find astra_camera)/launch/includes/astra_frames.launch">
+        <arg name="camera" value="$(arg camera_name)" />
+    </include>
+
+    <node if="$(arg start_orb_slam)"
+          name="orb_slam3"
+          pkg="orb_slam3_ros"
+          type="ros_rgbd"
+          output="screen">
+        <remap from="/camera/rgb/image_raw" to="$(arg rgb_topic)" />
+        <remap from="/camera/depth_registered/image_raw" to="$(arg depth_topic)" />
+
+        <param name="voc_file" type="string" value="$(arg voc_file)" />
+        <param name="settings_file" type="string" value="$(arg settings_file)" />
+        <param name="world_frame_id" type="string" value="$(arg odom_frame)" />
+        <param name="cam_frame_id" type="string" value="$(arg base_frame)" />
+        <param name="enable_pangolin" type="bool" value="$(arg enable_pangolin)" />
+    </node>
+
+    <node if="$(arg start_depth_scan)"
+          name="depthimage_to_laserscan"
+          pkg="nodelet"
+          type="nodelet"
+          args="standalone depthimage_to_laserscan/DepthImageToLaserScanNodelet"
+          output="screen">
+        <remap from="image" to="$(arg depth_topic)" />
+        <remap from="camera_info" to="$(arg camera_info_topic)" />
+        <remap from="scan" to="$(arg scan_topic)" />
+
+        <param name="output_frame_id" value="$(arg scan_frame)" />
+        <param name="scan_height" value="$(arg scan_height)" />
+        <param name="scan_time" value="$(arg scan_time)" />
+        <param name="range_min" value="$(arg range_min)" />
+        <param name="range_max" value="$(arg range_max)" />
+    </node>
+
+    <node if="$(arg start_gmapping)"
+          name="slam_gmapping"
+          pkg="gmapping"
+          type="slam_gmapping"
+          output="screen">
+        <remap from="scan" to="$(arg scan_topic)" />
+
+        <param name="map_frame" value="$(arg map_frame)" />
+        <param name="odom_frame" value="$(arg odom_frame)" />
+        <param name="base_frame" value="$(arg base_frame)" />
+        <param name="map_update_interval" value="$(arg map_update_interval)" />
+        <param name="linearUpdate" value="$(arg linear_update)" />
+        <param name="angularUpdate" value="$(arg angular_update)" />
+        <param name="delta" value="$(arg map_resolution)" />
+        <param name="maxRange" value="$(arg range_max)" />
+        <param name="maxUrange" value="$(arg range_max)" />
+        <param name="particles" value="30" />
+        <param name="xmin" value="-10.0" />
+        <param name="ymin" value="-10.0" />
+        <param name="xmax" value="10.0" />
+        <param name="ymax" value="10.0" />
+    </node>
+</launch>

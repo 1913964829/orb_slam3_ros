@@ -1,0 +1,83 @@
+<launch>
+    <!-- Astra S RGB-D camera and ORB-SLAM3 only. No lidar, chassis, mapping, or RViz. -->
+    <arg name="camera_name" default="camera" />
+    <arg name="camera_device_id" default="#1" />
+    <arg name="depth_registration" default="true" />
+    <arg name="start_camera" default="false" />
+
+    <arg name="rgb_topic" default="/camera/rgb/image_raw" />
+    <arg name="depth_topic" default="/camera/depth_registered/image_raw" />
+
+    <!-- Raw ORB-SLAM frames use optical-axis semantics. -->
+    <arg name="world_frame" default="world" />
+    <arg name="camera_frame" default="orb_camera" />
+
+    <!-- RViz/ROS display frames use X forward, Y left, Z up. -->
+    <arg name="display_frame" default="orb_map" />
+    <arg name="camera_link_frame" default="camera_link" />
+    <arg name="connect_camera_tf" default="true" />
+
+    <arg name="enable_pangolin" default="false" />
+    <arg name="voc_file"
+         default="$(find orb_slam3_ros)/orb_slam3/Vocabulary/ORBvoc.txt.bin" />
+    <arg name="settings_file"
+         default="$(find orb_slam3_ros)/config/AstraS_RGBD.yaml" />
+
+    <param name="use_sim_time" value="false" />
+
+    <!-- ORB initializes world with the first optical camera axes:
+         X right, Y down, Z forward. Rotate it into a ROS-style display frame:
+         X forward, Y left, Z up.
+
+         Quaternion (-0.5, 0.5, -0.5, 0.5) maps:
+           world +Z -> orb_map +X
+           world +X -> orb_map -Y
+           world +Y -> orb_map -Z
+
+         This gives an intuitive horizontal grid when the camera is level at
+         initialization. RGB-D alone has no gravity measurement, so an
+         initially tilted camera still produces a tilted map. -->
+    <node pkg="tf2_ros"
+          type="static_transform_publisher"
+          name="orb_map_to_world"
+          args="0 0 0 -0.5 0.5 -0.5 0.5 $(arg display_frame) $(arg world_frame)" />
+
+    <!-- Connect Astra's existing camera_link TF tree to the ORB RGB optical
+         pose. This transform is the exact inverse of the Astra default:
+
+           camera_link -> camera_rgb_optical_frame
+           translation: [0, -0.045, 0]
+           quaternion:  [-0.5, 0.5, -0.5, 0.5]
+
+         Therefore orb_camera and camera_rgb_optical_frame coincide, and the
+         dense Astra cloud can be transformed into orb_map. Disable this when
+         another system already publishes a parent for camera_link. -->
+    <node if="$(arg connect_camera_tf)"
+          pkg="tf2_ros"
+          type="static_transform_publisher"
+          name="orb_camera_to_camera_link"
+          args="-0.045 0 0 0.5 -0.5 0.5 0.5 $(arg camera_frame) $(arg camera_link_frame)" />
+
+    <include if="$(arg start_camera)"
+             file="$(find astra_camera)/launch/astra.launch">
+        <arg name="camera" value="$(arg camera_name)" />
+        <arg name="device_id" value="$(arg camera_device_id)" />
+        <arg name="depth_registration" value="$(arg depth_registration)" />
+        <arg name="publish_tf" value="true" />
+    </include>
+
+    <node name="orb_slam3"
+          pkg="orb_slam3_ros"
+          type="ros_rgbd"
+          output="screen"
+          required="true">
+        <remap from="/camera/rgb/image_raw" to="$(arg rgb_topic)" />
+        <remap from="/camera/depth_registered/image_raw" to="$(arg depth_topic)" />
+
+        <param name="voc_file" type="string" value="$(arg voc_file)" />
+        <param name="settings_file" type="string" value="$(arg settings_file)" />
+        <param name="world_frame_id" type="string" value="$(arg world_frame)" />
+        <param name="cam_frame_id" type="string" value="$(arg camera_frame)" />
+        <param name="enable_pangolin" type="bool" value="$(arg enable_pangolin)" />
+    </node>
+</launch>

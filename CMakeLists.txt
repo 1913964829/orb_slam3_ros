@@ -46,6 +46,7 @@ find_package(catkin REQUIRED COMPONENTS
   image_transport
   geometry_msgs
   sensor_msgs
+  visualization_msgs
   nav_msgs
   std_msgs
   message_filters
@@ -70,8 +71,9 @@ generate_messages(
 )
 
 catkin_package (
-  CATKIN_DEPENDS roscpp rospy std_msgs cv_bridge image_transport tf sensor_msgs dynamic_reconfigure message_runtime
-  LIBRARIES {PROJECT_NAME} libDBoW2 libg2o
+  CATKIN_DEPENDS roscpp rospy std_msgs geometry_msgs sensor_msgs visualization_msgs nav_msgs
+                 cv_bridge image_transport message_filters tf dynamic_reconfigure message_runtime
+  LIBRARIES ${PROJECT_NAME} libDBoW2 libg2o
 )
 
 ## Specify additional locations of header files
@@ -224,4 +226,16 @@ add_executable(ros_rgbd_inertial
 target_link_libraries(ros_rgbd_inertial
   ${PROJECT_NAME}
   ${catkin_LIBRARIES}
+)
+
+## ORB-SLAM3 official example
+file(MAKE_DIRECTORY ${PROJECT_SOURCE_DIR}/orb_slam3/Examples/RGB-D)
+add_executable(rgbd_tum
+  orb_slam3/Examples/rgbd_tum.cc
+)
+set_target_properties(rgbd_tum PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/orb_slam3/Examples/RGB-D
+)
+target_link_libraries(rgbd_tum
+  ${PROJECT_NAME}
 )

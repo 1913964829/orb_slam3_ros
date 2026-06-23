@@ -1,0 +1,53 @@
+%YAML:1.0
+
+# Astra S RGB-D configuration used by the legacy ORB-SLAM3 settings parser.
+# Values were checked against /camera/rgb/camera_info on 2026-06-22.
+
+Camera.type: "PinHole"
+
+Camera.fx: 570.3422241210938
+Camera.fy: 570.3422241210938
+Camera.cx: 319.5
+Camera.cy: 239.5
+
+# The current astra_camera driver publishes zero distortion coefficients.
+# Replace these values after performing a real RGB camera calibration.
+Camera.k1: 0.0
+Camera.k2: 0.0
+Camera.p1: 0.0
+Camera.p2: 0.0
+Camera.k3: 0.0
+
+Camera.width: 640
+Camera.height: 480
+Camera.fps: 30.0
+
+# /camera/rgb/image_raw uses rgb8.
+Camera.RGB: 1
+
+# The effective close/far threshold is bf * ThDepth / fx:
+# 40 * 40 / 570.342 = approximately 2.8 meters.
+Camera.bf: 40.0
+ThDepth: 40.0
+
+# /camera/depth_registered/image_raw uses 32FC1 and already stores meters.
+DepthMapFactor: 1.0
+
+ORBextractor.nFeatures: 1000
+ORBextractor.scaleFactor: 1.2
+ORBextractor.nLevels: 8
+ORBextractor.iniThFAST: 20
+ORBextractor.minThFAST: 7
+
+# Pangolin is disabled by the launch file, but ORB-SLAM3 still requires these
+# values while parsing the settings file.
+Viewer.KeyFrameSize: 0.05
+Viewer.KeyFrameLineWidth: 1.0
+Viewer.GraphLineWidth: 0.9
+Viewer.PointSize: 2.0
+Viewer.CameraSize: 0.08
+Viewer.CameraLineWidth: 3.0
+Viewer.ViewpointX: 0.0
+Viewer.ViewpointY: -0.7
+Viewer.ViewpointZ: -1.8
+Viewer.ViewpointF: 500.0
