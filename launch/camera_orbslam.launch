@@ -18,6 +18,9 @@
     <arg name="connect_camera_tf" default="true" />
 
     <arg name="enable_pangolin" default="false" />
+    <!-- RK3588 CPU 4-7 are the Cortex-A76 performance cores. -->
+    <arg name="orb_cpu_cores" default="4-7" />
+    <arg name="orb_use_opencl" default="true" />
     <arg name="voc_file"
          default="$(find orb_slam3_ros)/orb_slam3/Vocabulary/ORBvoc.txt.bin" />
     <arg name="settings_file"
@@ -69,6 +72,7 @@
     <node name="orb_slam3"
           pkg="orb_slam3_ros"
           type="ros_rgbd"
+          launch-prefix="env ORB_SLAM3_OPENCL=$(arg orb_use_opencl) taskset -c $(arg orb_cpu_cores)"
           output="screen"
           required="true">
         <remap from="/camera/rgb/image_raw" to="$(arg rgb_topic)" />

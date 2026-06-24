@@ -34,6 +34,7 @@ find_package(OpenCV 4.2)
 if(NOT OpenCV_FOUND)
   message(FATAL_ERROR "OpenCV 4.2 not found.")
 endif()
+find_package(OpenCL REQUIRED)
 
 MESSAGE("OPENCV VERSION:")
 MESSAGE(${OpenCV_VERSION})
@@ -88,6 +89,7 @@ include_directories(
   ${PROJECT_SOURCE_DIR}/orb_slam3/Thirdparty/Sophus
   ${EIGEN3_INCLUDE_DIR}
   ${Pangolin_INCLUDE_DIRS}
+  ${OpenCL_INCLUDE_DIRS}
   ${catkin_INCLUDE_DIRS}
 )
 
@@ -102,6 +104,7 @@ add_library(${PROJECT_NAME} SHARED
   orb_slam3/src/LocalMapping.cc
   orb_slam3/src/LoopClosing.cc
   orb_slam3/src/ORBextractor.cc
+  orb_slam3/src/OpenCLFastSparse.cc
   orb_slam3/src/ORBmatcher.cc
   orb_slam3/src/FrameDrawer.cc
   orb_slam3/src/Converter.cc
@@ -130,6 +133,7 @@ add_library(${PROJECT_NAME} SHARED
   orb_slam3/include/LocalMapping.h
   orb_slam3/include/LoopClosing.h
   orb_slam3/include/ORBextractor.h
+  orb_slam3/include/OpenCLFastSparse.h
   orb_slam3/include/ORBmatcher.h
   orb_slam3/include/FrameDrawer.h
   orb_slam3/include/Converter.h
@@ -161,6 +165,7 @@ target_link_libraries(${PROJECT_NAME}
   ${OpenCV_LIBS}
   ${EIGEN3_LIBS}
   ${Pangolin_LIBRARIES}
+  ${OpenCL_LIBRARIES}
   ${PROJECT_SOURCE_DIR}/orb_slam3/Thirdparty/DBoW2/lib/libDBoW2.so
   ${PROJECT_SOURCE_DIR}/orb_slam3/Thirdparty/g2o/lib/libg2o.so
   -lboost_system

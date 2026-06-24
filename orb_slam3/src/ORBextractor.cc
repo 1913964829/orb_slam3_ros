@@ -60,6 +60,7 @@
 #include <iostream>
 
 #include "ORBextractor.h"
+#include "OpenCLFastSparse.h"
 
 
 using namespace cv;
@@ -409,7 +410,8 @@ namespace ORB_SLAM3
     ORBextractor::ORBextractor(int _nfeatures, float _scaleFactor, int _nlevels,
                                int _iniThFAST, int _minThFAST):
             nfeatures(_nfeatures), scaleFactor(_scaleFactor), nlevels(_nlevels),
-            iniThFAST(_iniThFAST), minThFAST(_minThFAST)
+            iniThFAST(_iniThFAST), minThFAST(_minThFAST),
+            mpOpenCLFast(new OpenCLFast())
     {
         mvScaleFactor.resize(nlevels);
         mvLevelSigma2.resize(nlevels);
@@ -467,6 +469,8 @@ namespace ORB_SLAM3
             ++v0;
         }
     }
+
+    ORBextractor::~ORBextractor() = default;
 
     static void computeOrientation(const Mat& image, vector<KeyPoint>& keypoints, const vector<int>& umax)
     {
@@ -784,6 +788,13 @@ namespace ORB_SLAM3
 
         const float W = 35;
 
+        vector<vector<KeyPoint> > openclFastKeypoints;
+        const bool useOpenCLFast =
+                mpOpenCLFast &&
+                mpOpenCLFast->DetectPyramid(
+                        mvImagePyramid, iniThFAST,
+                        openclFastKeypoints);
+
         for (int level = 0; level < nlevels; ++level)
         {
             const int minBorderX = EDGE_THRESHOLD-3;
@@ -802,72 +813,108 @@ namespace ORB_SLAM3
             const int wCell = ceil(width/nCols);
             const int hCell = ceil(height/nRows);
 
-            for(int i=0; i<nRows; i++)
+            if(useOpenCLFast)
             {
-                const float iniY =minBorderY+i*hCell;
-                float maxY = iniY+hCell+6;
-
-                if(iniY>=maxBorderY-3)
-                    continue;
-                if(maxY>maxBorderY)
-                    maxY = maxBorderY;
-
-                for(int j=0; j<nCols; j++)
+                vector<unsigned char> cellHasHighKeypoint(nRows*nCols, 0);
+                for(const cv::KeyPoint &sourceKeypoint :
+                    openclFastKeypoints[level])
                 {
-                    const float iniX =minBorderX+j*wCell;
-                    float maxX = iniX+wCell+6;
-                    if(iniX>=maxBorderX-6)
+                    if(sourceKeypoint.pt.x < minBorderX ||
+                       sourceKeypoint.pt.x >= maxBorderX ||
+                       sourceKeypoint.pt.y < minBorderY ||
+                       sourceKeypoint.pt.y >= maxBorderY)
                         continue;
-                    if(maxX>maxBorderX)
-                        maxX = maxBorderX;
 
-                    vector<cv::KeyPoint> vKeysCell;
+                    cv::KeyPoint keypoint = sourceKeypoint;
+                    keypoint.pt.x -= minBorderX;
+                    keypoint.pt.y -= minBorderY;
+                    keypoint.octave = level;
+                    vToDistributeKeys.push_back(keypoint);
 
-                    FAST(mvImagePyramid[level].rowRange(iniY,maxY).colRange(iniX,maxX),
-                         vKeysCell,iniThFAST,true);
+                    const int cellX = std::min(
+                            nCols-1, std::max(
+                                    0, static_cast<int>(keypoint.pt.x/wCell)));
+                    const int cellY = std::min(
+                            nRows-1, std::max(
+                                    0, static_cast<int>(keypoint.pt.y/hCell)));
+                    cellHasHighKeypoint[cellY*nCols+cellX] = 1;
+                }
 
-                    /*if(bRight && j <= 13){
-                        FAST(mvImagePyramid[level].rowRange(iniY,maxY).colRange(iniX,maxX),
-                             vKeysCell,10,true);
-                    }
-                    else if(!bRight && j >= 16){
-                        FAST(mvImagePyramid[level].rowRange(iniY,maxY).colRange(iniX,maxX),
-                             vKeysCell,10,true);
-                    }
-                    else{
-                        FAST(mvImagePyramid[level].rowRange(iniY,maxY).colRange(iniX,maxX),
-                             vKeysCell,iniThFAST,true);
-                    }*/
+                for(int i=0; i<nRows; i++)
+                {
+                    const float iniY = minBorderY+i*hCell;
+                    float maxY = iniY+hCell+6;
+                    if(iniY>=maxBorderY-3)
+                        continue;
+                    if(maxY>maxBorderY)
+                        maxY = maxBorderY;
 
-
-                    if(vKeysCell.empty())
+                    for(int j=0; j<nCols; j++)
                     {
-                        FAST(mvImagePyramid[level].rowRange(iniY,maxY).colRange(iniX,maxX),
+                        if(cellHasHighKeypoint[i*nCols+j])
+                            continue;
+
+                        const float iniX = minBorderX+j*wCell;
+                        float maxX = iniX+wCell+6;
+                        if(iniX>=maxBorderX-6)
+                            continue;
+                        if(maxX>maxBorderX)
+                            maxX = maxBorderX;
+
+                        vector<cv::KeyPoint> vKeysCell;
+                        FAST(mvImagePyramid[level]
+                                     .rowRange(iniY,maxY)
+                                     .colRange(iniX,maxX),
                              vKeysCell,minThFAST,true);
-                        /*if(bRight && j <= 13){
-                            FAST(mvImagePyramid[level].rowRange(iniY,maxY).colRange(iniX,maxX),
-                                 vKeysCell,5,true);
-                        }
-                        else if(!bRight && j >= 16){
-                            FAST(mvImagePyramid[level].rowRange(iniY,maxY).colRange(iniX,maxX),
-                                 vKeysCell,5,true);
-                        }
-                        else{
-                            FAST(mvImagePyramid[level].rowRange(iniY,maxY).colRange(iniX,maxX),
-                                 vKeysCell,minThFAST,true);
-                        }*/
-                    }
-
-                    if(!vKeysCell.empty())
-                    {
-                        for(vector<cv::KeyPoint>::iterator vit=vKeysCell.begin(); vit!=vKeysCell.end();vit++)
+                        for(cv::KeyPoint &keypoint : vKeysCell)
                         {
-                            (*vit).pt.x+=j*wCell;
-                            (*vit).pt.y+=i*hCell;
-                            vToDistributeKeys.push_back(*vit);
+                            keypoint.pt.x += j*wCell;
+                            keypoint.pt.y += i*hCell;
+                            vToDistributeKeys.push_back(keypoint);
                         }
                     }
+                }
+            }
+            else
+            {
+                for(int i=0; i<nRows; i++)
+                {
+                    const float iniY = minBorderY+i*hCell;
+                    float maxY = iniY+hCell+6;
+                    if(iniY>=maxBorderY-3)
+                        continue;
+                    if(maxY>maxBorderY)
+                        maxY = maxBorderY;
 
+                    for(int j=0; j<nCols; j++)
+                    {
+                        const float iniX = minBorderX+j*wCell;
+                        float maxX = iniX+wCell+6;
+                        if(iniX>=maxBorderX-6)
+                            continue;
+                        if(maxX>maxBorderX)
+                            maxX = maxBorderX;
+
+                        vector<cv::KeyPoint> vKeysCell;
+                        FAST(mvImagePyramid[level]
+                                     .rowRange(iniY,maxY)
+                                     .colRange(iniX,maxX),
+                             vKeysCell,iniThFAST,true);
+                        if(vKeysCell.empty())
+                        {
+                            FAST(mvImagePyramid[level]
+                                         .rowRange(iniY,maxY)
+                                         .colRange(iniX,maxX),
+                                 vKeysCell,minThFAST,true);
+                        }
+
+                        for(cv::KeyPoint &keypoint : vKeysCell)
+                        {
+                            keypoint.pt.x += j*wCell;
+                            keypoint.pt.y += i*hCell;
+                            vToDistributeKeys.push_back(keypoint);
+                        }
+                    }
                 }
             }
 
