@@ -244,3 +244,13 @@ set_target_properties(rgbd_tum PROPERTIES
 target_link_libraries(rgbd_tum
   ${PROJECT_NAME}
 )
+
+add_executable(rgbd_tum_regression
+  tools/rgbd_tum_regression.cc
+)
+set_target_properties(rgbd_tum_regression PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/orb_slam3/Examples/RGB-D
+)
+target_link_libraries(rgbd_tum_regression
+  ${PROJECT_NAME}
+)
