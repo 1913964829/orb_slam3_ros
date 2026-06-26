@@ -87,10 +87,26 @@ public:
 
 protected:
 
+    struct ProfileSample
+    {
+        double pyramid = 0.0;
+        double fast = 0.0;
+        double octree = 0.0;
+        double orientation = 0.0;
+        double blur = 0.0;
+        double descriptor = 0.0;
+        double output = 0.0;
+        double total = 0.0;
+        std::size_t keypoints = 0;
+    };
+
     void ComputePyramid(cv::Mat image);
-    void ComputeKeyPointsOctTree(std::vector<std::vector<cv::KeyPoint> >& allKeypoints);    
+    void ComputeKeyPointsOctTree(
+        std::vector<std::vector<cv::KeyPoint> >& allKeypoints,
+        ProfileSample *profile);
     std::vector<cv::KeyPoint> DistributeOctTree(const std::vector<cv::KeyPoint>& vToDistributeKeys, const int &minX,
                                            const int &maxX, const int &minY, const int &maxY, const int &nFeatures, const int &level);
+    void RecordProfile(const ProfileSample &sample);
 
     void ComputeKeyPointsOld(std::vector<std::vector<cv::KeyPoint> >& allKeypoints);
     std::vector<cv::Point> pattern;
@@ -111,6 +127,10 @@ protected:
     std::vector<float> mvInvLevelSigma2;
 
     std::unique_ptr<OpenCLFast> mpOpenCLFast;
+    bool mbProfileEnabled;
+    std::size_t mnProfileInterval;
+    std::size_t mnProfileCalls;
+    ProfileSample mProfileTotals;
 };
 
 } //namespace ORB_SLAM

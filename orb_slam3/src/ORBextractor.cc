@@ -56,8 +56,13 @@
 #include <opencv2/highgui/highgui.hpp>
 #include <opencv2/features2d/features2d.hpp>
 #include <opencv2/imgproc/imgproc.hpp>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <iomanip>
 #include <vector>
 #include <iostream>
+#include <sstream>
 
 #include "ORBextractor.h"
 #include "OpenCLFastSparse.h"
@@ -68,6 +73,42 @@ using namespace std;
 
 namespace ORB_SLAM3
 {
+    namespace
+    {
+        using ProfileClock = std::chrono::steady_clock;
+
+        bool EnvironmentEnabled(const char *name)
+        {
+            const char *value = std::getenv(name);
+            if (!value || value[0] == '\0')
+                return false;
+            return std::strcmp(value, "0") != 0 &&
+                   std::strcmp(value, "false") != 0 &&
+                   std::strcmp(value, "off") != 0 &&
+                   std::strcmp(value, "no") != 0;
+        }
+
+        std::size_t ProfileInterval()
+        {
+            const char *value =
+                std::getenv("ORB_SLAM3_ORB_PROFILE_INTERVAL");
+            if (!value)
+                return 100;
+
+            char *end = nullptr;
+            const long parsed = std::strtol(value, &end, 10);
+            if (end == value || parsed <= 0)
+                return 100;
+            return static_cast<std::size_t>(parsed);
+        }
+
+        double ElapsedMilliseconds(
+            const ProfileClock::time_point &start)
+        {
+            return std::chrono::duration<double, std::milli>(
+                ProfileClock::now() - start).count();
+        }
+    }
 
     const int PATCH_SIZE = 31;
     const int HALF_PATCH_SIZE = 15;
@@ -411,7 +452,11 @@ namespace ORB_SLAM3
                                int _iniThFAST, int _minThFAST):
             nfeatures(_nfeatures), scaleFactor(_scaleFactor), nlevels(_nlevels),
             iniThFAST(_iniThFAST), minThFAST(_minThFAST),
-            mpOpenCLFast(new OpenCLFast())
+            mpOpenCLFast(new OpenCLFast()),
+            mbProfileEnabled(
+                EnvironmentEnabled("ORB_SLAM3_ORB_PROFILE")),
+            mnProfileInterval(ProfileInterval()),
+            mnProfileCalls(0)
     {
         mvScaleFactor.resize(nlevels);
         mvLevelSigma2.resize(nlevels);
@@ -471,6 +516,55 @@ namespace ORB_SLAM3
     }
 
     ORBextractor::~ORBextractor() = default;
+
+    void ORBextractor::RecordProfile(const ProfileSample &sample)
+    {
+        mProfileTotals.pyramid += sample.pyramid;
+        mProfileTotals.fast += sample.fast;
+        mProfileTotals.octree += sample.octree;
+        mProfileTotals.orientation += sample.orientation;
+        mProfileTotals.blur += sample.blur;
+        mProfileTotals.descriptor += sample.descriptor;
+        mProfileTotals.output += sample.output;
+        mProfileTotals.total += sample.total;
+        mProfileTotals.keypoints += sample.keypoints;
+        ++mnProfileCalls;
+
+        if (mnProfileCalls % mnProfileInterval != 0)
+            return;
+
+        const double calls = static_cast<double>(mnProfileCalls);
+        const double measured =
+            mProfileTotals.pyramid +
+            mProfileTotals.fast +
+            mProfileTotals.octree +
+            mProfileTotals.orientation +
+            mProfileTotals.blur +
+            mProfileTotals.descriptor +
+            mProfileTotals.output;
+        const double other =
+            std::max(0.0, mProfileTotals.total - measured);
+
+        std::ostringstream output;
+        output << std::fixed << std::setprecision(3)
+               << "[ORBProfile] avg_ms"
+               << " mode="
+               << (EnvironmentEnabled("ORB_SLAM3_OPENCL")
+                       ? "opencl-requested" : "cpu-requested")
+               << " calls=" << mnProfileCalls
+               << " total=" << mProfileTotals.total / calls
+               << " pyramid=" << mProfileTotals.pyramid / calls
+               << " fast=" << mProfileTotals.fast / calls
+               << " octree=" << mProfileTotals.octree / calls
+               << " orientation=" << mProfileTotals.orientation / calls
+               << " blur=" << mProfileTotals.blur / calls
+               << " descriptor=" << mProfileTotals.descriptor / calls
+               << " output=" << mProfileTotals.output / calls
+               << " other=" << other / calls
+               << " keypoints="
+               << static_cast<double>(mProfileTotals.keypoints) / calls;
+        std::cout << output.str() << std::endl;
+    }
 
     static void computeOrientation(const Mat& image, vector<KeyPoint>& keypoints, const vector<int>& umax)
     {
@@ -782,21 +876,30 @@ namespace ORB_SLAM3
         return vResultKeys;
     }
 
-    void ORBextractor::ComputeKeyPointsOctTree(vector<vector<KeyPoint> >& allKeypoints)
+    void ORBextractor::ComputeKeyPointsOctTree(
+        vector<vector<KeyPoint> >& allKeypoints,
+        ProfileSample *profile)
     {
         allKeypoints.resize(nlevels);
 
         const float W = 35;
 
         vector<vector<KeyPoint> > openclFastKeypoints;
+        ProfileClock::time_point stageStart;
+        if (profile)
+            stageStart = ProfileClock::now();
         const bool useOpenCLFast =
                 mpOpenCLFast &&
                 mpOpenCLFast->DetectPyramid(
                         mvImagePyramid, iniThFAST,
                         openclFastKeypoints);
+        if (profile)
+            profile->fast += ElapsedMilliseconds(stageStart);
 
         for (int level = 0; level < nlevels; ++level)
         {
+            if (profile)
+                stageStart = ProfileClock::now();
             const int minBorderX = EDGE_THRESHOLD-3;
             const int minBorderY = minBorderX;
             const int maxBorderX = mvImagePyramid[level].cols-EDGE_THRESHOLD+3;
@@ -917,10 +1020,14 @@ namespace ORB_SLAM3
                     }
                 }
             }
+            if (profile)
+                profile->fast += ElapsedMilliseconds(stageStart);
 
             vector<KeyPoint> & keypoints = allKeypoints[level];
             keypoints.reserve(nfeatures);
 
+            if (profile)
+                stageStart = ProfileClock::now();
             keypoints = DistributeOctTree(vToDistributeKeys, minBorderX, maxBorderX,
                                           minBorderY, maxBorderY,mnFeaturesPerLevel[level], level);
 
@@ -935,11 +1042,17 @@ namespace ORB_SLAM3
                 keypoints[i].octave=level;
                 keypoints[i].size = scaledPatchSize;
             }
+            if (profile)
+                profile->octree += ElapsedMilliseconds(stageStart);
         }
 
         // compute orientations
+        if (profile)
+            stageStart = ProfileClock::now();
         for (int level = 0; level < nlevels; ++level)
             computeOrientation(mvImagePyramid[level], allKeypoints[level], umax);
+        if (profile)
+            profile->orientation += ElapsedMilliseconds(stageStart);
     }
 
     void ORBextractor::ComputeKeyPointsOld(std::vector<std::vector<KeyPoint> > &allKeypoints)
@@ -1140,11 +1253,24 @@ namespace ORB_SLAM3
         Mat image = _image.getMat();
         assert(image.type() == CV_8UC1 );
 
+        ProfileSample profile;
+        ProfileSample *activeProfile =
+            mbProfileEnabled ? &profile : nullptr;
+        ProfileClock::time_point totalStart;
+        ProfileClock::time_point stageStart;
+        if (activeProfile)
+        {
+            totalStart = ProfileClock::now();
+            stageStart = totalStart;
+        }
+
         // Pre-compute the scale pyramid
         ComputePyramid(image);
+        if (activeProfile)
+            profile.pyramid += ElapsedMilliseconds(stageStart);
 
         vector < vector<KeyPoint> > allKeypoints;
-        ComputeKeyPointsOctTree(allKeypoints);
+        ComputeKeyPointsOctTree(allKeypoints, activeProfile);
         //ComputeKeyPointsOld(allKeypoints);
 
         Mat descriptors;
@@ -1176,17 +1302,27 @@ namespace ORB_SLAM3
                 continue;
 
             // preprocess the resized image
+            if (activeProfile)
+                stageStart = ProfileClock::now();
             Mat workingMat = mvImagePyramid[level].clone();
             GaussianBlur(workingMat, workingMat, Size(7, 7), 2, 2, BORDER_REFLECT_101);
+            if (activeProfile)
+                profile.blur += ElapsedMilliseconds(stageStart);
 
             // Compute the descriptors
             //Mat desc = descriptors.rowRange(offset, offset + nkeypointsLevel);
             Mat desc = cv::Mat(nkeypointsLevel, 32, CV_8U);
+            if (activeProfile)
+                stageStart = ProfileClock::now();
             computeDescriptors(workingMat, keypoints, desc, pattern);
+            if (activeProfile)
+                profile.descriptor += ElapsedMilliseconds(stageStart);
 
             offset += nkeypointsLevel;
 
 
+            if (activeProfile)
+                stageStart = ProfileClock::now();
             float scale = mvScaleFactor[level]; //getScale(level, firstLevel, scaleFactor);
             int i = 0;
             for (vector<KeyPoint>::iterator keypoint = keypoints.begin(),
@@ -1209,6 +1345,14 @@ namespace ORB_SLAM3
                 }
                 i++;
             }
+            if (activeProfile)
+                profile.output += ElapsedMilliseconds(stageStart);
+        }
+        if (activeProfile)
+        {
+            profile.keypoints = static_cast<std::size_t>(nkeypoints);
+            profile.total = ElapsedMilliseconds(totalStart);
+            RecordProfile(profile);
         }
         //cout << "[ORBextractor]: extracted " << _keypoints.size() << " KeyPoints" << endl;
         return monoIndex;

@@ -697,7 +697,57 @@ improvement  = (23.25 / 19.25 - 1) * 100%
 这是从进程启动到当前的累计平均值。优点是稳定，缺点是后期热降频或短时
 抖动会被很长的历史平均稀释。
 
-### 9.5 候选点压力检查
+### 9.5 ORB提取分段计时
+
+`ORBextractor` 里增加了默认关闭的分段计时。打开方式：
+
+```bash
+export ORB_SLAM3_ORB_PROFILE=1
+export ORB_SLAM3_ORB_PROFILE_INTERVAL=200
+```
+
+`ORB_SLAM3_ORB_PROFILE_INTERVAL` 表示每处理多少帧打印一次累计平均值。输出示例：
+
+```text
+[ORBProfile] avg_ms mode=opencl-requested calls=600 total=19.976 pyramid=2.449 fast=8.647 octree=1.333 orientation=1.180 blur=3.164 descriptor=2.832 output=0.294 other=0.077 keypoints=1006.145
+```
+
+字段含义：
+
+| 字段 | 含义 |
+|---|---|
+| `total` | 单次 ORB 特征提取总耗时 |
+| `pyramid` | 灰度图金字塔生成 |
+| `fast` | FAST候选点检测，高阈值OpenCL路径和低阈值CPU补点都在这里 |
+| `octree` | 八叉树均匀化、保留目标数量特征点 |
+| `orientation` | 关键点方向计算 |
+| `blur` | 描述子计算前的高斯模糊 |
+| `descriptor` | ORB/BRIEF描述子计算 |
+| `output` | 关键点坐标缩放、lapping area重排、描述子拷贝 |
+| `other` | 总耗时减去以上字段后的零散开销 |
+| `keypoints` | 平均输出关键点数量 |
+
+2026-06-26 在 `rgbd_dataset_freiburg1_xyz` 上做2轮交叉顺序 profiling，回归通过，
+`OK=100%`，`LOST=0`。最后600帧累计平均值中，FAST阶段稳定体现了OpenCL收益：
+
+| 对比 | CPU FAST | OpenCL FAST | FAST改善 |
+|---|---:|---:|---:|
+| 低descriptor抖动组 | 10.325 ms | 8.647 ms | 16.3% |
+| 高descriptor抖动组 | 10.224 ms | 8.637 ms | 15.5% |
+
+ORB总耗时会受到CPU侧 `descriptor` 阶段抖动影响。这次交叉测试里 `descriptor`
+在不同进程顺序下出现约 `2.84 ms` 和 `6.47 ms` 两档，但该波动不跟
+`ORB_SLAM3_OPENCL` 绑定。因此判断GPU收益时优先看 `fast` 字段，再看完整
+tracking median。两轮 profiling 的 tracking median 约为：
+
+```text
+CPU median:    44.824 ms
+OpenCL median: 43.032 ms
+```
+
+这说明当前OpenCL主要优化了FAST检测段，端到端收益会被描述子、匹配、跟踪和系统调度抖动稀释。
+
+### 9.6 候选点压力检查
 
 2026-06-24 使用当前 Astra 画面、阈值20检查：
 
