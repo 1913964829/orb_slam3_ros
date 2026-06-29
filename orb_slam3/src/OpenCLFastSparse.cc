@@ -187,13 +187,15 @@ __kernel void fast_nms(
     const int rows,
     const int cols,
     const int level,
-    const int candidate_count,
+    __global const int *candidate_counters,
     const int max_candidates,
     __global const int *candidates,
     volatile __global int *output_counters,
     __global int *output)
 {
     const int index = get_global_id(0);
+    const int candidate_count =
+        min(candidate_counters[level], max_candidates);
     if (index >= candidate_count)
         return;
 
@@ -574,24 +576,11 @@ bool OpenCLFast::DetectPyramid(
         }
     }
 
-    if (!Check(clEnqueueReadBuffer(
-                   mQueue, mCandidateCountersBuffer, CL_TRUE,
-                   0, counterBytes, mCandidateCounters.data(),
-                   0, nullptr, nullptr),
-               "clEnqueueReadBuffer(candidate counters)"))
-    {
-        mAvailable = false;
-        return false;
-    }
+
 
     constexpr std::size_t localNms = 64;
     for (std::size_t level = 0; level < images.size(); ++level)
     {
-        const int candidateCount = std::min(
-            mCandidateCounters[level], kMaxCandidatesPerLevel);
-        if (candidateCount <= 0)
-            continue;
-
         const int rows = images[level].rows;
         const int cols = images[level].cols;
         const int levelIndex = static_cast<int>(level);
@@ -609,7 +598,8 @@ bool OpenCLFast::DetectPyramid(
         error |= clSetKernelArg(
             mNmsKernel, 5, sizeof(int), &levelIndex);
         error |= clSetKernelArg(
-            mNmsKernel, 6, sizeof(int), &candidateCount);
+            mNmsKernel, 6, sizeof(cl_mem),
+            &mCandidateCountersBuffer);
         error |= clSetKernelArg(
             mNmsKernel, 7, sizeof(int), &kMaxCandidatesPerLevel);
         error |= clSetKernelArg(
@@ -625,7 +615,8 @@ bool OpenCLFast::DetectPyramid(
         }
 
         const std::size_t globalNms =
-            RoundUp(static_cast<std::size_t>(candidateCount), localNms);
+            RoundUp(static_cast<std::size_t>(
+                        kMaxCandidatesPerLevel), localNms);
         if (!Check(clEnqueueNDRangeKernel(
                        mQueue, mNmsKernel, 1, nullptr,
                        &globalNms, &localNms, 0, nullptr, nullptr),
@@ -637,6 +628,11 @@ bool OpenCLFast::DetectPyramid(
     }
 
     if (!Check(clEnqueueReadBuffer(
+                   mQueue, mCandidateCountersBuffer, CL_FALSE,
+                   0, counterBytes, mCandidateCounters.data(),
+                   0, nullptr, nullptr),
+               "clEnqueueReadBuffer(candidate counters)") ||
+        !Check(clEnqueueReadBuffer(
                    mQueue, mOutputCountersBuffer, CL_TRUE,
                    0, counterBytes, mOutputCounters.data(),
                    0, nullptr, nullptr),
